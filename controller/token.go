@@ -297,6 +297,11 @@ func GetTokenUsage(c *gin.Context) {
 }
 
 func AddToken(c *gin.Context) {
+	userID := c.GetInt("id")
+	if operation_setting.IsTokenCreationBlocked(userID) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("API token creation is disabled for this account"))
+		return
+	}
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
 	if err != nil {
@@ -324,7 +329,7 @@ func AddToken(c *gin.Context) {
 	}
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
-	count, err := model.CountUserTokens(c.GetInt("id"))
+	count, err := model.CountUserTokens(userID)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -348,7 +353,7 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	cleanToken := model.Token{
-		UserId:             c.GetInt("id"),
+		UserId:             userID,
 		Name:               token.Name,
 		Key:                key,
 		CreatedTime:        common.GetTimestamp(),

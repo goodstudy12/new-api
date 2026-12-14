@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
 import {
   Pencil,
@@ -51,7 +52,12 @@ import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dia
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 
-import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
+import {
+  manageUser,
+  resetUserPasskey,
+  resetUserTwoFA,
+  setUserTokenCreationBlocked,
+} from '../api'
 import {
   USER_STATUS,
   USER_ROLE,
@@ -88,6 +94,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
   const [subscriptionsDialogOpen, setSubscriptionsDialogOpen] = useState(false)
+  const queryClient = useQueryClient()
+  const tokenPermission = useMutation({
+    mutationFn: (blocked: boolean) =>
+      setUserTokenCreationBlocked(user.id, blocked),
+    onSuccess: async () => {
+      toast.success(t('Setting updated successfully'))
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['users'] }),
+        queryClient.invalidateQueries({ queryKey: ['system-options'] }),
+      ])
+    },
+    onError: (error) => handleServerError(error, t('Failed to update setting')),
+  })
 
   const handleEdit = () => {
     setCurrentRow(user)
@@ -230,6 +249,17 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             <DropdownMenuShortcut>
               <PowerOff size={16} />
             </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
+
+        {typeof user.token_creation_blocked === 'boolean' && (
+          <DropdownMenuItem
+            disabled={tokenPermission.isPending}
+            onClick={() => tokenPermission.mutate(!user.token_creation_blocked)}
+          >
+            {user.token_creation_blocked
+              ? t('Allow API token creation')
+              : t('Block API token creation')}
           </DropdownMenuItem>
         )}
 

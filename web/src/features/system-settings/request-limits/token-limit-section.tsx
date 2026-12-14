@@ -37,19 +37,25 @@ import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import type { SecuritySettings } from '../types'
 
 const tokenLimitSchema = z.object({
   token_setting: z.object({
     max_user_tokens: z.number().min(1),
+    creation_blocked_user_ids: z
+      .string()
+      .trim()
+      .regex(/^(?:[1-9]\d*(?:\s*,\s*[1-9]\d*)*)?$/, 'Invalid user ID'),
   }),
 })
 
 type TokenLimitFormValues = z.output<typeof tokenLimitSchema>
 type TokenLimitFormInput = z.input<typeof tokenLimitSchema>
 
-type NormalizedTokenLimitValues = {
-  'token_setting.max_user_tokens': number
-}
+type NormalizedTokenLimitValues = Pick<
+  SecuritySettings,
+  'token_setting.max_user_tokens' | 'token_setting.creation_blocked_user_ids'
+>
 
 type TokenLimitSectionProps = {
   defaultValues: NormalizedTokenLimitValues
@@ -60,13 +66,9 @@ const buildFormDefaults = (
 ): TokenLimitFormInput => ({
   token_setting: {
     max_user_tokens: defaults['token_setting.max_user_tokens'],
+    creation_blocked_user_ids:
+      defaults['token_setting.creation_blocked_user_ids'],
   },
-})
-
-const normalizeFormValues = (
-  values: TokenLimitFormValues
-): NormalizedTokenLimitValues => ({
-  'token_setting.max_user_tokens': values.token_setting.max_user_tokens,
 })
 
 export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
@@ -83,11 +85,23 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
   }, [defaultValues, form])
 
   const onSubmit = async (values: TokenLimitFormValues) => {
-    const key = 'token_setting.max_user_tokens' as const
-    const normalized = normalizeFormValues(values)
-    const value = normalized[key]
-    if (value !== defaultValues[key]) {
-      await updateOption.mutateAsync({ key, value })
+    const blockedIDs = values.token_setting.creation_blocked_user_ids
+    if (
+      blockedIDs !== defaultValues['token_setting.creation_blocked_user_ids']
+    ) {
+      await updateOption.mutateAsync({
+        key: 'token_setting.creation_blocked_user_ids',
+        value: blockedIDs,
+      })
+    }
+    if (
+      values.token_setting.max_user_tokens !==
+      defaultValues['token_setting.max_user_tokens']
+    ) {
+      await updateOption.mutateAsync({
+        key: 'token_setting.max_user_tokens',
+        value: values.token_setting.max_user_tokens,
+      })
     }
   }
 
@@ -120,6 +134,26 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
                 <FormDescription>
                   {t(
                     'Maximum number of tokens each user can create. Default 1000. Setting too large may affect performance.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='token_setting.creation_blocked_user_ids'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>
+                  {t('Users blocked from creating API tokens')}
+                </FormLabel>
+                <FormControl>
+                  <Input {...field} placeholder='101, 205' />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Enter user IDs separated by commas. Existing API tokens stay valid.'
                   )}
                 </FormDescription>
                 <FormMessage />

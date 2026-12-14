@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,7 +17,10 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+var tokenCreationOptionMutex sync.Mutex
 
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
@@ -202,6 +206,8 @@ func LoadOptionsFromDatabase() error {
 	defer requestPolicyOptionMutex.Unlock()
 	passkeyOptionMutex.Lock()
 	defer passkeyOptionMutex.Unlock()
+	tokenCreationOptionMutex.Lock()
+	defer tokenCreationOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		return err
@@ -285,10 +291,19 @@ func validateOptionValue(key string, value string) error {
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}
+	if key == operation_setting.TokenCreationBlockedUserIDsOption {
+		return operation_setting.ValidateTokenCreationBlockedUserIDs(value)
+	}
 	return nil
 }
 
 func UpdateOption(key string, value string) error {
+	if key == operation_setting.TokenCreationBlockedUserIDsOption {
+		// 权限设置须在持久化成功后才更新内存，并向管理端确认保存。
+		tokenCreationOptionMutex.Lock()
+		defer tokenCreationOptionMutex.Unlock()
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -315,6 +330,45 @@ func UpdateOption(key string, value string) error {
 	DB.Save(&option)
 	BumpSyncTopic(SyncTopicOptions)
 	// Update OptionMap
+	return updateOptionMap(key, value)
+}
+
+// SetUserTokenCreationBlocked 从数据库中的最新名单修改一个账号，避免覆盖其他管理员刚修改的账号。
+func SetUserTokenCreationBlocked(userID int, blocked bool) error {
+	tokenCreationOptionMutex.Lock()
+	defer tokenCreationOptionMutex.Unlock()
+	const key = operation_setting.TokenCreationBlockedUserIDsOption
+	var value string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := tx.Select("id").First(&user, userID).Error; err != nil {
+			return err
+		}
+		option := Option{Key: key}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&option).Error; err != nil {
+			return err
+		}
+		if err := lockForUpdate(tx).First(&option).Error; err != nil {
+			return err
+		}
+		id := strconv.Itoa(userID)
+		var ids []string
+		for part := range strings.SplitSeq(option.Value, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" && part != id {
+				ids = append(ids, part)
+			}
+		}
+		if blocked {
+			ids = append(ids, id)
+		}
+		value = strings.Join(ids, ",")
+		return tx.Model(&option).Update("value", value).Error
+	})
+	if err != nil {
+		return err
+	}
+	BumpSyncTopic(SyncTopicOptions)
 	return updateOptionMap(key, value)
 }
 

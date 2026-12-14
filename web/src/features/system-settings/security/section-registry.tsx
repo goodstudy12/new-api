@@ -73,6 +73,8 @@ const SECURITY_SECTIONS = [
         defaultValues={{
           'token_setting.max_user_tokens':
             settings['token_setting.max_user_tokens'],
+          'token_setting.creation_blocked_user_ids':
+            settings['token_setting.creation_blocked_user_ids'],
         }}
       />
     ),

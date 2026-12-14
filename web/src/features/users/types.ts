@@ -53,6 +53,7 @@ export const userSchema = z.object({
   inviter_id: z.number().optional(),
   linux_do_id: z.string().optional(),
   status: userStatusSchema,
+  token_creation_blocked: z.boolean().optional(),
   role: userRoleSchema,
   created_at: z.number().optional(),
   updated_at: z.number().optional(),

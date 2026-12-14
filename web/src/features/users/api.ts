@@ -103,6 +103,16 @@ export async function getUser(id: number): Promise<ApiResponse<User>> {
   return res.data
 }
 
+export async function setUserTokenCreationBlocked(
+  id: number,
+  blocked: boolean
+) {
+  const res = await api.put<ApiResponse>(`/api/option/token-creation/${id}`, {
+    blocked,
+  })
+  return requireServerSuccess(res.data)
+}
+
 /**
  * Create a new user. Creating an administrator requires an
  * `admin.user.create` proof.

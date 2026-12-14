@@ -107,6 +107,45 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it.each([
+  [false, 'Block API token creation'],
+  [true, 'Allow API token creation'],
+] as const)(
+  '令牌创建限制为 %s 时，菜单仅更新当前账号',
+  async (blocked, label) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    renderInProvider(
+      <DataTableRowActions
+        row={
+          {
+            original: { ...target, token_creation_blocked: blocked },
+          } as Row<User>
+        }
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: label }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/option/token-creation/2', {
+        blocked: !blocked,
+      })
+    )
+  }
+)
+
+it('未获令牌管理权限时隐藏该账号操作', async () => {
+  renderInProvider(
+    <DataTableRowActions row={{ original: target } as Row<User>} />
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+  await screen.findByRole('menuitem', { name: 'Disable' })
+  expect(
+    screen.queryByRole('menuitem', { name: /API token creation/ })
+  ).toBeNull()
+})
+
 it('deleting a user sends the request only with a single-use proof for that user', async () => {
   const proof = mockVerification('admin.user.delete', 'delete-proof')
   const post = vi.spyOn(api, 'post').mockResolvedValue(proof)

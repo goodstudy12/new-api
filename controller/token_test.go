@@ -17,9 +17,12 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -586,6 +589,108 @@ func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
 	}
 	if strings.Contains(unauthorizedRecorder.Body.String(), token.Key) {
 		t.Fatalf("unauthorized key response leaked raw token key: %s", unauthorizedRecorder.Body.String())
+	}
+}
+
+func TestTokenCreationPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		dialect string
+		env     string
+		dbType  common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(tc.dialect, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " 未配置")
+			}
+			db, _ := newAuditTestDatabase(t, tc.dialect, dsn)
+			previousDB, previousOptions := model.DB, common.OptionMap
+			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+			settings := operation_setting.GetTokenSetting()
+			previousSettings := *settings
+			t.Cleanup(func() {
+				model.DB, common.OptionMap = previousDB, previousOptions
+				common.SetDatabaseTypes(previousMain, previousLog)
+				*settings = previousSettings
+			})
+			model.DB, common.OptionMap = db, map[string]string{}
+			common.SetDatabaseTypes(tc.dbType, tc.dbType)
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.Token{}, &model.User{}))
+			require.NoError(t, db.Create(&model.User{Id: 12, Username: "token-owner"}).Error)
+			existing := seedToken(t, db, 12, "existing", "existing-test-key")
+			const key = operation_setting.TokenCreationBlockedUserIDsOption
+			require.NoError(t, model.UpdateOption(key, "2, 12"))
+			require.Error(t, model.UpdateOption(key, "12, invalid"))
+			var saved model.Option
+			require.NoError(t, db.Where(&model.Option{Key: key}).First(&saved).Error)
+			assert.Equal(t, "2, 12", saved.Value)
+
+			body := gin.H{"name": "new", "user_id": 123, "unlimited_quota": true}
+			ctx, response := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 12)
+			AddToken(ctx)
+			assert.Equal(t, http.StatusForbidden, response.Code)
+			assert.False(t, decodeAPIResponse(t, response).Success)
+			var tokens []model.Token
+			require.NoError(t, db.Find(&tokens).Error)
+			require.Len(t, tokens, 1)
+			assert.Equal(t, existing.Key, tokens[0].Key)
+			assert.Equal(t, common.TokenStatusEnabled, tokens[0].Status)
+
+			ctx, response = newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 123)
+			AddToken(ctx)
+			require.True(t, decodeAPIResponse(t, response).Success)
+			require.NoError(t, model.SetUserTokenCreationBlocked(12, false))
+			require.NoError(t, model.SetUserTokenCreationBlocked(12, true))
+			assert.True(t, operation_setting.IsTokenCreationBlocked(12))
+			require.NoError(t, model.SetUserTokenCreationBlocked(12, false))
+			require.ErrorIs(t, model.SetUserTokenCreationBlocked(999, true), gorm.ErrRecordNotFound)
+			require.NoError(t, db.Where(&model.Option{Key: key}).First(&saved).Error)
+			assert.Equal(t, "2", saved.Value)
+			ctx, response = newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, 12)
+			AddToken(ctx)
+			require.True(t, decodeAPIResponse(t, response).Success)
+		})
+	}
+}
+
+func TestRegistrationRespectsTokenCreationPermissions(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	redis, email := common.RedisEnabled, common.EmailVerificationEnabled
+	registration, password := common.RegisterEnabled, common.PasswordRegisterEnabled
+	generateDefault := constant.GenerateDefaultToken
+	settings := operation_setting.GetTokenSetting()
+	previousIDs := settings.CreationBlockedUserIDs
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.RedisEnabled, common.EmailVerificationEnabled = redis, email
+		common.RegisterEnabled, common.PasswordRegisterEnabled = registration, password
+		constant.GenerateDefaultToken = generateDefault
+		settings.CreationBlockedUserIDs = previousIDs
+	})
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, i18n.Init())
+	common.RegisterEnabled, common.PasswordRegisterEnabled = true, true
+	constant.GenerateDefaultToken, common.EmailVerificationEnabled = true, false
+	settings.CreationBlockedUserIDs = "1"
+	for i, username := range []string{"blocked", "allowed"} {
+		ctx, response := newAuthenticatedContext(t, http.MethodPost, "/api/user/register", gin.H{
+			"username": username, "password": "registration-test-password",
+		}, 0)
+		Register(ctx)
+		result := decodeAPIResponse(t, response)
+		require.True(t, result.Success, result.Message)
+		var user model.User
+		require.NoError(t, db.Where("username = ?", username).First(&user).Error)
+		count, err := model.CountUserTokens(user.Id)
+		require.NoError(t, err)
+		assert.EqualValues(t, i, count)
 	}
 }
 

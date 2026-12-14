@@ -319,7 +319,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	// 生成默认令牌
-	if constant.GenerateDefaultToken {
+	if constant.GenerateDefaultToken && !operation_setting.IsTokenCreationBlocked(insertedUser.Id) {
 		key, err := common.GenerateKey()
 		if err != nil {
 			common.ApiErrorT(c, "Failed to generate default token")
@@ -364,11 +364,7 @@ func GetAllUsers(c *gin.Context) {
 		return
 	}
 
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
-
-	common.ApiSuccess(c, pageInfo)
-	return
+	respondUserList(c, pageInfo, users, total)
 }
 
 func SearchUsers(c *gin.Context) {
@@ -394,10 +390,45 @@ func SearchUsers(c *gin.Context) {
 		return
 	}
 
+	respondUserList(c, pageInfo, users, total)
+}
+
+func respondUserList(c *gin.Context, pageInfo *common.PageInfo, users []*model.User, total int64) {
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(users)
+	if c.GetInt("role") == common.RoleRootUser {
+		type managedUser struct {
+			*model.User
+			TokenCreationBlocked bool `json:"token_creation_blocked"`
+		}
+		items := make([]managedUser, 0, len(users))
+		for _, user := range users {
+			items = append(items, managedUser{user, operation_setting.IsTokenCreationBlocked(user.Id)})
+		}
+		pageInfo.SetItems(items)
+	}
 	common.ApiSuccess(c, pageInfo)
-	return
+}
+
+func SetUserTokenCreationBlocked(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	var request struct {
+		Blocked *bool `json:"blocked"`
+	}
+	if err != nil || id <= 0 || c.ShouldBindJSON(&request) != nil || request.Blocked == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if err := model.SetUserTokenCreationBlocked(id, *request.Blocked); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Invalid user ID"))
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "option.update", map[string]any{"key": operation_setting.TokenCreationBlockedUserIDsOption, "user_id": id, "blocked": *request.Blocked})
+	common.ApiSuccess(c, nil)
 }
 
 func canManageTargetRole(myRole int, targetRole int) bool {

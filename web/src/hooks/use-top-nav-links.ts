@@ -23,6 +23,8 @@ import { useStatus } from '@/hooks/use-status'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
+export const KEY_MANAGER_URL = 'http://8.136.12.96:9003/key-manager'
+
 export type TopNavLink = {
   title: string
   href: string
@@ -71,6 +73,14 @@ export function useTopNavLinks(): TopNavLink[] {
   if (modules?.console !== false) {
     links.push({ title: t('Console'), href: '/dashboard' })
   }
+
+  // HTTPS 页面无法嵌入 HTTP 网页，直接使用导航现有的新标签页行为。
+  const external = window.location.protocol === 'https:'
+  links.push({
+    title: t('Key manager'),
+    href: external ? KEY_MANAGER_URL : '/key-manager',
+    external,
+  })
 
   // Pricing
   const pricing = modules?.pricing

@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -395,6 +396,9 @@ func SearchUsers(c *gin.Context) {
 
 func respondUserList(c *gin.Context, pageInfo *common.PageInfo, users []*model.User, total int64) {
 	pageInfo.SetTotal(int(total))
+	for _, user := range users {
+		user.Setting = user.PublicSetting()
+	}
 	pageInfo.SetItems(users)
 	if c.GetInt("role") == common.RoleRootUser {
 		type managedUser struct {
@@ -450,6 +454,9 @@ func GetUser(c *gin.Context) {
 	if !canManageTargetRole(myRole, user.Role) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
+	}
+	if myRole != common.RoleRootUser {
+		user.Setting = user.PublicSetting()
 	}
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
 	c.JSON(http.StatusOK, gin.H{
@@ -569,7 +576,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"aff_history_quota": user.AffHistoryQuota,
 		"inviter_id":        user.InviterId,
 		"linux_do_id":       user.LinuxDOId,
-		"setting":           user.Setting,
+		"setting":           user.PublicSetting(),
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
@@ -701,8 +708,20 @@ func GetUserModels(c *gin.Context) {
 }
 
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := common.DecodeJson(c.Request.Body, &updatedUser)
+	var request struct {
+		model.User
+		GroupModelRatios *string `json:"group_model_ratios"`
+	}
+	err := common.DecodeJson(c.Request.Body, &request)
+	updatedUser := request.User
+	var ratios map[string]map[string]float64
+	if err == nil && request.GroupModelRatios != nil {
+		if c.GetInt("role") != common.RoleRootUser {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Invalid parameters"))
+			return
+		}
+		ratios, err = ratio_setting.ParseGroupModelRatios(*request.GroupModelRatios, true)
+	}
 	if err != nil || updatedUser.Id == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -751,6 +770,12 @@ func UpdateUser(c *gin.Context) {
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := updatedUser.EditWithTx(tx, updatePassword); err != nil {
 			return err
+		}
+		if ratios != nil {
+			if err := model.UpdateUserSettingsWithTx(tx, updatedUser.Id, nil, ratios); err != nil {
+				return err
+			}
+			auditParams["group_model_ratios_updated"] = true
 		}
 		touched, err := updateAdminPermissionsForUserInTx(c, tx, updatedUser.Id, originUser.Role, updatedUser.AdminPermissions)
 		authzTouched = touched

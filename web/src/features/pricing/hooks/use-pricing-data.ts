@@ -21,14 +21,16 @@ import { useMemo } from 'react'
 
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getPricing } from '../api'
 
 export function usePricingData(enabled = true) {
   const { status } = useStatus()
+  const viewer = useAuthStore((state) => state.auth.user?.id)
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing'],
+    queryKey: viewer ? ['pricing', viewer] : ['pricing'],
     queryFn: async () => requireServerSuccess(await getPricing()),
     staleTime: 5 * 60 * 1000,
     enabled,
@@ -59,7 +61,12 @@ export function usePricingData(enabled = true) {
         vendor_name: vendor?.name,
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
-        group_ratio: data.group_ratio,
+        enable_groups: model.enable_groups?.includes('all')
+          ? Object.keys(data.usable_group)
+          : model.enable_groups,
+        group_ratio: model.group_ratio
+          ? { ...data.group_ratio, ...model.group_ratio }
+          : data.group_ratio,
       }
     })
   }, [data])

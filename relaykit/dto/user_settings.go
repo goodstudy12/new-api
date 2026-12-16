@@ -1,6 +1,8 @@
 package dto
 
 type UserSetting struct {
+	GroupModelRatios map[string]map[string]float64 `json:"group_model_ratios,omitempty"` // 仅 Root 可设置的分组模型倍率
+
 	NotifyType                       string  `json:"notify_type,omitempty"`                          // QuotaWarningType 额度预警类型
 	QuotaWarningThreshold            float64 `json:"quota_warning_threshold,omitempty"`              // QuotaWarningThreshold 额度预警阈值
 	QuotaWarningEnabled              *bool   `json:"quota_warning_enabled,omitempty"`                // 是否接收余额不足提醒，未设置时接收

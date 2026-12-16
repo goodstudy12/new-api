@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   fireEvent,
   render,
@@ -39,6 +40,7 @@ const defaults = {
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
   GroupGroupRatio: '{}',
+  GroupModelRatio: '{}',
   AutoGroups: '["default","vip"]',
   MaxTokenAutoGroups: 5,
   DefaultUseAutoGroup: false,
@@ -50,6 +52,7 @@ const schema = z.object({
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
   GroupGroupRatio: z.string(),
+  GroupModelRatio: z.string(),
   AutoGroups: z.string(),
   MaxTokenAutoGroups: positiveIntegerSchema('Enter a positive integer'),
   DefaultUseAutoGroup: z.boolean(),
@@ -79,6 +82,70 @@ function Fixture(props: {
 }
 
 describe('group settings workspace', () => {
+  it('选择分组和全部模型后保存规则，不展示用户专属的全部分组选项', async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient()
+    client.setQueryData(['enabled-models'], {
+      success: true,
+      data: ['demo-model'],
+    })
+    const save = vi.fn(async (_values: typeof defaults) => {})
+    render(
+      <QueryClientProvider client={client}>
+        <Fixture onSave={save} />
+      </QueryClientProvider>
+    )
+    const editor = screen.getByRole('region', {
+      name: 'Group and model multipliers',
+    })
+    await user.click(within(editor).getByRole('button', { name: 'Add rule' }))
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Add rule' })
+    )
+    await user.click(dialog.getByRole('combobox', { name: 'Group' }))
+    const vip = await screen.findByRole('option', { name: 'vip' })
+    expect(
+      screen.queryByRole('option', { name: 'All Groups' })
+    ).not.toBeInTheDocument()
+    await user.click(vip)
+    await user.click(dialog.getByRole('combobox', { name: 'Model' }))
+    await user.click(await screen.findByRole('option', { name: 'All models' }))
+    const ratio = dialog.getByRole('spinbutton', { name: 'Multiplier' })
+    await user.clear(ratio)
+    await user.type(ratio, '0.8')
+    await user.click(dialog.getByRole('button', { name: 'Apply' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(save).toHaveBeenCalled())
+    expect(JSON.parse(save.mock.calls[0][0].GroupModelRatio)).toEqual({
+      vip: { '*': 0.8 },
+    })
+  })
+  it('切换编辑模式后保存分组模型的零倍率', async () => {
+    const user = userEvent.setup()
+    const save = vi.fn(async () => {})
+    const rules = '{"vip":{"m":0,"*":0.5}}'
+    render(<Fixture onSave={save} initial={{ GroupModelRatio: rules }} />)
+    const editor = screen.getByRole('region', {
+      name: 'Group and model multipliers',
+    })
+    expect(editor).toHaveTextContent('Free')
+    expect(editor).toHaveTextContent('All models')
+    await user.click(screen.getByRole('button', { name: 'Switch to JSON' }))
+    expect(
+      screen.getByRole('textbox', { name: 'Group and model multipliers' })
+    ).toHaveValue(rules)
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ GroupModelRatio: rules }),
+        expect.anything()
+      )
+    )
+  })
   it('filters by description and clears search without discarding edits', async () => {
     const user = userEvent.setup()
     render(<Fixture />)
@@ -128,7 +195,9 @@ describe('group settings workspace', () => {
         .map((input) => input.value)
     ).toEqual(['group_2', 'group_1', 'default', 'vip'])
 
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     const saved = onSave.mock.calls[0][0]
     expect(JSON.parse(saved.GroupRatio)).toEqual({
@@ -201,7 +270,9 @@ describe('group settings workspace', () => {
     expect(screen.getByRole('button', { name: 'Move vip up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Move vip down' })).toBeDisabled()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(onSave.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
@@ -244,7 +315,9 @@ describe('group settings workspace', () => {
     )
     expect(screen.getByText('Not in pricing table')).toBeVisible()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(JSON.parse(onSave.mock.calls[0][0].AutoGroups)).toEqual([
       'vip',
@@ -286,7 +359,9 @@ describe('group settings workspace', () => {
       { target: { value: '0' } }
     )
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() =>
       expect(
         screen.getByRole('tab', { name: 'Auto group order' })

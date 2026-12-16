@@ -16,6 +16,7 @@ const (
 )
 
 type GroupRatioInfo struct {
+	HasModelOverride  bool `json:"-"` // 按模型覆盖时异步结算沿用提交倍率
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool

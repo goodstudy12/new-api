@@ -243,6 +243,10 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == "group_ratio_setting.group_model_ratio" {
+		_, err := ratio_setting.ParseGroupModelRatios(value, false)
+		return err
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -298,6 +302,10 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == "group_ratio_setting.group_model_ratio" {
+		// 写入失败时不发布未持久化的计费规则。
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if key == operation_setting.TokenCreationBlockedUserIDsOption {
 		// 权限设置须在持久化成功后才更新内存，并向管理端确认保存。
 		tokenCreationOptionMutex.Lock()

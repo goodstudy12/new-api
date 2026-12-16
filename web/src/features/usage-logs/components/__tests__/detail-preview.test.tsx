@@ -17,11 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender, getCoreRowModel, createTable } from '@tanstack/react-table'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -79,8 +75,12 @@ function DetailPreview(props: {
   isAdmin: boolean
   type?: number
 }) {
-  const table = useReactTable({
+  // 预览只读取一个单元格，使用无分页状态更新的表格，避免切换语言时反复重置分页。
+  const table = createTable({
     data: [makeLog(props.other, props.type)],
+    state: {},
+    onStateChange: () => {},
+    renderFallbackValue: null,
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
   })
@@ -408,6 +408,7 @@ test.each([
 )
 
 test('task log prices use localized unit labels from pricing metadata', async () => {
+  i18n.addResourceBundle('zh-CN', 'translation', zh.translation)
   client.setQueryData(['pricing'], {
     data: [
       {
@@ -430,7 +431,9 @@ test('task log prices use localized unit labels from pricing metadata', async ()
     matched_tier: 'images',
   })
   expect(preview).toHaveTextContent('images · images $0.25/image')
-  await act(() => i18n.changeLanguage('zh-CN'))
+  await act(async () => {
+    await i18n.changeLanguage('zh-CN')
+  })
   expect(
     screen.getByRole('button', { name: /images · images/ })
   ).toHaveTextContent('images · images $0.25/张')

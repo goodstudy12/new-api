@@ -26,6 +26,7 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { GroupModelRatioEditor } from '@/components/group-model-ratio-editor'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import {
   Accordion,
@@ -59,6 +60,7 @@ import {
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
+import { safeJsonParse } from '../utils/json-parser'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
   GroupRatioVisualEditor,
@@ -70,6 +72,7 @@ type GroupFormValues = {
   TopupGroupRatio: string
   UserUsableGroups: string
   GroupGroupRatio: string
+  GroupModelRatio: string
   AutoGroups: string
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
@@ -152,6 +155,11 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             type='button'
             size='sm'
             onClick={form.handleSubmit(onSave, (errors) => {
+              if (errors.GroupModelRatio) {
+                setEditMode('json')
+                requestAnimationFrame(() => form.setFocus('GroupModelRatio'))
+                return
+              }
               if (errors.MaxTokenAutoGroups) {
                 setEditMode('visual')
                 setSection('auto')
@@ -435,6 +443,47 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               )}
             />
           </SettingsForm>
+        )}
+        {editMode === 'visual' && section === 'pricing' && (
+          <GroupModelRatioEditor
+            value={values.GroupModelRatio ?? '{}'}
+            onChange={(value) => handleFieldChange('GroupModelRatio', value)}
+            groups={Object.keys(
+              safeJsonParse<Record<string, number>>(values.GroupRatio ?? '{}', {
+                fallback: {},
+                silent: true,
+              }) ?? {}
+            )}
+          />
+        )}
+        {editMode === 'json' && (
+          <FormField
+            control={form.control}
+            name='GroupModelRatio'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Group and model multipliers')}</FormLabel>
+                <FormDescription>
+                  {t(
+                    'Enter a multiplier by group and model. Use * for all models. Zero is free.'
+                  )}{' '}
+                  <code>{'{"vip":{"gpt-4o":0.8,"*":1}}'}</code>
+                </FormDescription>
+                <FormControl>
+                  <JsonCodeEditor
+                    value={field.value}
+                    onChange={field.onChange}
+                    name={field.name}
+                    onBlur={field.onBlur}
+                    textareaRef={field.ref}
+                    ariaLabel={t('Group and model multipliers')}
+                    heightClassName='h-32'
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
         )}
       </Form>
     </div>

@@ -2,6 +2,7 @@ package model
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -182,16 +183,76 @@ func (user *User) SetSetting(setting dto.UserSetting) {
 	user.Setting = string(settingBytes)
 }
 
+// UpdateUserSettingsWithTx 锁定最新设置，普通偏好与 Root 倍率各自只写自己管理的字段。
+func UpdateUserSettingsWithTx(tx *gorm.DB, id int, preferences *dto.UserSetting, ratios map[string]map[string]float64) error {
+	var current User
+	if err := lockForUpdate(tx).Select("id", "setting").First(&current, id).Error; err != nil {
+		return err
+	}
+	var body []byte
+	var err error
+	if preferences != nil {
+		// 从锁定的记录合并倍率，不接受表单携带的旧值。
+		var stored dto.UserSetting
+		if current.Setting != "" {
+			if err := common.UnmarshalJsonStr(current.Setting, &stored); err != nil {
+				return err
+			}
+		}
+		preferences.GroupModelRatios = stored.GroupModelRatios
+		body, err = common.Marshal(preferences)
+	} else {
+		fields := make(map[string]json.RawMessage)
+		if current.Setting != "" && current.Setting != "null" {
+			if err := common.UnmarshalJsonStr(current.Setting, &fields); err != nil {
+				return err
+			}
+		}
+		if len(ratios) == 0 {
+			delete(fields, "group_model_ratios")
+		} else {
+			raw, err := common.Marshal(ratios)
+			if err != nil {
+				return err
+			}
+			if fields == nil {
+				fields = make(map[string]json.RawMessage)
+			}
+			fields["group_model_ratios"] = raw
+		}
+		body, err = common.Marshal(fields)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Model(&current).Update("setting", string(body)).Error
+}
+
+// PublicSetting 供个人资料、登录响应及非 Root 管理界面使用。
+func (user *User) PublicSetting() string {
+	if user.Setting == "" {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	if common.UnmarshalJsonStr(user.Setting, &fields) != nil {
+		return ""
+	}
+	if _, ok := fields["group_model_ratios"]; !ok {
+		return user.Setting
+	}
+	delete(fields, "group_model_ratios")
+	body, err := common.Marshal(fields)
+	if err != nil {
+		return ""
+	}
+	return string(body)
+}
+
 func UpdateUserSetting(userId int, setting dto.UserSetting) error {
 	if userId == 0 {
 		return common.NewMessage("ID is empty!")
 	}
-	settingBytes, err := common.Marshal(setting)
-	if err != nil {
-		return err
-	}
-	settingValue := string(settingBytes)
-	if err = DB.Model(&User{}).Where("id = ?", userId).Update("setting", settingValue).Error; err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error { return UpdateUserSettingsWithTx(tx, userId, &setting, nil) }); err != nil {
 		return err
 	}
 	return PublishUserAuthCache(userId)

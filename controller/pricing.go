@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -14,7 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string) []model.Pricing {
+func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string, rules map[string]map[string]float64) []model.Pricing {
 	if len(pricing) == 0 {
 		return pricing
 	}
@@ -32,6 +35,19 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 			}
 		}
 		if len(groups) > 0 {
+			// 仅在当前请求的副本中返回可见分组的生效倍率，不暴露原始规则。
+			effectiveGroups := groups
+			if slices.Contains(groups, "all") {
+				effectiveGroups = slices.Collect(maps.Keys(usableGroup))
+			}
+			for _, group := range effectiveGroups {
+				if ratio, ok := ratio_setting.GroupModelRatio(rules, group, item.ModelName); ok {
+					if item.GroupRatio == nil {
+						item.GroupRatio = make(map[string]float64)
+					}
+					item.GroupRatio[group] = ratio
+				}
+			}
 			item.EnableGroup = groups
 			filtered = append(filtered, item)
 		}
@@ -42,7 +58,8 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
-	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	settings, _ := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
+	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup, settings.GroupModelRatios)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {

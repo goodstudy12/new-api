@@ -17,9 +17,12 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 
@@ -641,6 +644,73 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 验证管理员配置、个人偏好、价格展示与实际计费共用同一套倍率。
+func TestGroupModelRatios(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}))
+	require.NoError(t, authz.Init(db))
+	const key = "group_ratio_setting.group_model_ratio"
+	prev := common.OptionMap
+	common.OptionMap = map[string]string{}
+	original := ratio_setting.GetGroupRatioSetting().GroupModelRatio.MarshalJSONString()
+	t.Cleanup(func() { require.NoError(t, model.UpdateOption(key, original)); common.OptionMap = prev })
+	require.NoError(t, model.UpdateOption(key, `{"vip":{"m":0.6,"*":0.7}}`))
+	for _, raw := range []string{`null`, `{"vip":{"m":null}}`, `{"vip":{"*":-1}}`, `{"*":{"*":1}}`, `{"vip":{"m":"0"}}`} {
+		require.Error(t, model.UpdateOption(key, raw))
+	}
+	user := model.User{Username: "ratio-owner", Group: "default", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "ratio-owner", Setting: `{"language":"zhCN"}`}
+	require.NoError(t, db.Create(&user).Error)
+	update := func(role int, raw string) *httptest.ResponseRecorder {
+		body, err := common.Marshal(gin.H{"id": user.Id, "username": user.Username, "group": user.Group, "group_model_ratios": raw})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/user/", strings.NewReader(string(body)))
+		c.Set("role", role)
+		c.Set("id", 9999)
+		c.Set("username", "operator")
+		UpdateUser(c)
+		return w
+	}
+	const raw = `{"vip":{"m":0,"*":0.2},"*":{"m":0.3}}`
+	assert.Equal(t, http.StatusForbidden, update(common.RoleAdminUser, raw).Code)
+	require.Contains(t, update(common.RoleRootUser, raw).Body.String(), `"success":true`)
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, "zhCN", user.GetSetting().Language)
+	assert.NotContains(t, buildSelfUserData(&user)["setting"], "group_model_ratios")
+	require.NoError(t, model.UpdateUserSetting(user.Id, dto.UserSetting{Language: "ja"}))
+	require.NoError(t, db.First(&user, user.Id).Error)
+	rules := user.GetSetting().GroupModelRatios
+	require.NotEmpty(t, rules)
+	cached := []model.Pricing{{ModelName: "m", EnableGroup: []string{"vip", "private"}}, {ModelName: "other", EnableGroup: []string{"all"}}}
+	visible := map[string]string{"vip": "", "default": ""}
+	personal := filterPricingByUsableGroups(cached, visible, rules)
+	require.Len(t, personal, 2)
+	assert.Equal(t, map[string]float64{"vip": 0}, personal[0].GroupRatio)
+	assert.Equal(t, map[string]float64{"vip": 0.2}, personal[1].GroupRatio)
+	assert.Nil(t, cached[0].GroupRatio)
+	assert.Equal(t, map[string]float64{"vip": 0.6}, filterPricingByUsableGroups(cached, visible, nil)[0].GroupRatio)
+	for _, tc := range []struct {
+		group, name string
+		personal    bool
+		want        float64
+	}{
+		{"vip", "m", true, 0}, {"vip", "other", true, 0.2}, {"default", "m", true, 0.3}, {"vip", "m", false, 0.6}, {"vip", "other", false, 0.7}, {"edit_this", "other", false, 0.9}, {"default", "other", false, 1},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("auto_group", tc.group)
+		info := &relaycommon.RelayInfo{OriginModelName: tc.name, UserGroup: "vip", UsingGroup: "auto"}
+		if tc.personal {
+			info.UserSetting.GroupModelRatios = rules
+		}
+		assert.Equal(t, tc.want, helper.HandleGroupRatio(c, info).GroupRatio, "%+v", tc)
+	}
+	require.Contains(t, update(common.RoleRootUser, "{}").Body.String(), `"success":true`)
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Empty(t, user.GetSetting().GroupModelRatios)
+	assert.Equal(t, "ja", user.GetSetting().Language)
 }
 
 // Saving notification settings starts from what the user stored: fields the

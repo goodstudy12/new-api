@@ -71,6 +71,9 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         },
       }
     }
+    if (url === '/api/channel/models_enabled') {
+      return { data: { success: true, data: ['demo-model'] } }
+    }
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default'] } }
     }
@@ -92,6 +95,7 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         success: true,
         data: {
           ...target,
+          setting: '{"group_model_ratios":{"vip":{"m":0.5}}}',
           admin_permissions:
             allowed === undefined ? {} : { audit: { read: allowed } },
         },
@@ -187,11 +191,98 @@ it('root saving an administrator without changing permissions or password does n
     )
   )
   expect(put.mock.calls[0][1]).not.toHaveProperty('admin_permissions')
+  expect(put.mock.calls[0][1]).not.toHaveProperty('group_model_ratios')
   expect(get).not.toHaveBeenCalledWith('/api/verify/methods', expect.anything())
+})
+
+it('Root 可选择全部分组和已启用模型，保存免费规则时保留原有配置', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  renderPermissions(100, true)
+  await user.click(await screen.findByRole('button', { name: 'Add rule' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Group' }))
+  await user.click(await screen.findByRole('option', { name: 'All Groups' }))
+  await user.click(screen.getByRole('combobox', { name: 'Model' }))
+  await user.click(await screen.findByRole('option', { name: 'demo-model' }))
+  const amount = screen.getByRole('spinbutton', { name: 'Multiplier' })
+  await user.clear(amount)
+  await user.type(amount, '-1')
+  expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  await user.clear(amount)
+  await user.type(amount, '0')
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+  await user.click(await screen.findByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0][1] as { group_model_ratios: string }
+  expect(JSON.parse(payload.group_model_ratios)).toEqual({
+    vip: { m: 0.5 },
+    '*': { 'demo-model': 0 },
+  })
+})
+
+it('模型只能从搜索结果选择，历史模型保留且同组不能重复添加', async () => {
+  const user = userEvent.setup()
+  renderPermissions(100, true)
+  await user.click(await screen.findByRole('button', { name: 'Add rule' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Group' }))
+  await user.click(await screen.findByRole('option', { name: 'vip' }))
+  const picker = screen.getByRole('combobox', { name: 'Model' })
+  expect(picker).toHaveAttribute('placeholder', 'Select model')
+  const apply = screen.getByRole('button', { name: 'Apply' })
+  await user.type(picker, 'unlisted-model')
+  expect(apply).toBeDisabled()
+  await user.clear(picker)
+  await user.click(await screen.findByRole('option', { name: 'm' }))
+  expect(picker).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const model = await screen.findByRole('combobox', { name: 'Model' })
+  expect(model).toHaveValue('m')
+  await user.type(model, 'demo')
+  await user.click(await screen.findByRole('option', { name: 'demo-model' }))
+  const amount = screen.getByRole('spinbutton', { name: 'Multiplier' })
+  await user.clear(amount)
+  await user.type(amount, '0.0015')
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+  const editor = await screen.findByRole('region', {
+    name: 'Group and model multipliers',
+  })
+  expect(editor).toHaveTextContent('demo-model')
+  expect(editor).toHaveTextContent('0.0015×')
+})
+
+it('Root 可以读取并清空用户专属倍率', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  renderPermissions(100, true)
+  const editor = await screen.findByRole('region', {
+    name: 'Group and model multipliers',
+  })
+  expect(editor).toHaveTextContent('vip')
+  expect(editor).toHaveTextContent('0.5×')
+  await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+  await userEvent.click(
+    await screen.findByRole('menuitem', { name: 'Delete rule' })
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/user/',
+      expect.objectContaining({ group_model_ratios: '{}' }),
+      {}
+    )
+  )
 })
 
 it('admin cannot edit the audit permission even when the catalog is available', async () => {
   renderPermissions(10)
   await screen.findByDisplayValue('Managed admin')
   expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('region', { name: 'Group and model multipliers' })
+  ).not.toBeInTheDocument()
 })

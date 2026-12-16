@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useEffect, useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -31,6 +31,7 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { GroupModelRatioEditor } from '@/components/group-model-ratio-editor'
 import { PasswordInput } from '@/components/password-input'
 import { PasswordStrength } from '@/components/password-strength'
 import { PermissionMatrix } from '@/components/permission-matrix'
@@ -75,6 +76,7 @@ import {
 } from '@/lib/admin-permissions'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
+import { validGroupModelRatios } from '@/lib/group-model-ratios'
 import { handleServerError } from '@/lib/handle-server-error'
 import { accountPasswordSchema } from '@/lib/password-policy'
 import { ROLE } from '@/lib/roles'
@@ -117,10 +119,16 @@ export function UsersMutateDrawer({
   const { triggerRefresh, requestVerification } = useUsers()
   const currentUser = useAuthStore((s) => s.auth.user)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [ratios, setRatios] = useState<{
+    id: number
+    original: string
+    value: string
+  } | null>(null)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
   // routine edits of an administrator do not require step-up verification.
-  const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
+  const [loadedPermissions, setLoadedPermissions] =
+    useState<AdminPermissionMatrix>()
 
   // Fetch groups
   const { data: groupsData } = useQuery({
@@ -145,12 +153,24 @@ export function UsersMutateDrawer({
 
   // Load existing data when updating
   useEffect(() => {
+    let active = true
+
     if (open && isUpdate && currentRow) {
       // For update, fetch fresh data
       getUser(currentRow.id)
         .then((result) => {
+          if (!active) return
           if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
+            if (currentUser?.role === ROLE.SUPER_ADMIN) {
+              const settings = JSON.parse(result.data.setting || '{}')
+              const original = JSON.stringify(
+                settings?.group_model_ratios ?? {},
+                null,
+                2
+              )
+              setRatios({ id: currentRow.id, original, value: original })
+            }
+            setLoadedPermissions(result.data.admin_permissions)
             form.reset(transformUserToFormDefaults(result.data))
           } else {
             handleServerError(result, t('Failed to load'))
@@ -161,14 +181,18 @@ export function UsersMutateDrawer({
       // For create, reset to defaults
       form.reset(USER_FORM_DEFAULT_VALUES)
     }
-  }, [open, isUpdate, currentRow, form, t])
+    return () => {
+      active = false
+    }
+  }, [open, isUpdate, currentRow, form, t, currentUser?.role])
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
 
-  const currentQuotaRaw = form.watch('quota_dollars') || 0
-  const selectedRole = form.watch('role')
+  const currentQuotaRaw =
+    useWatch({ control: form.control, name: 'quota_dollars' }) || 0
+  const selectedRole = useWatch({ control: form.control, name: 'role' })
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
@@ -191,14 +215,29 @@ export function UsersMutateDrawer({
         permissionCatalog
       )
       if (
+        canEditAdminPermissions &&
+        ratios &&
+        ratios.id === currentRow?.id &&
+        ratios.value !== ratios.original
+      ) {
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(ratios.value)
+        } catch {
+          parsed = null
+        }
+        if (!validGroupModelRatios(parsed, true)) {
+          toast.error(t('JSON structure is invalid'))
+          return
+        }
+        payload.group_model_ratios = ratios.value
+      }
+      if (
         isUpdate &&
         payload.admin_permissions &&
         JSON.stringify(payload.admin_permissions) ===
           JSON.stringify(
-            normalizeAdminPermissions(
-              loadedPermissions.current,
-              permissionCatalog
-            )
+            normalizeAdminPermissions(loadedPermissions, permissionCatalog)
           )
       ) {
         delete payload.admin_permissions
@@ -265,7 +304,7 @@ export function UsersMutateDrawer({
     try {
       const result = requireServerSuccess(await getUser(currentRow.id))
       if (result.success && result.data) {
-        loadedPermissions.current = result.data.admin_permissions
+        setLoadedPermissions(result.data.admin_permissions)
         form.reset(transformUserToFormDefaults(result.data))
       }
       triggerRefresh()
@@ -281,6 +320,7 @@ export function UsersMutateDrawer({
         onOpenChange={(v) => {
           onOpenChange(v)
           if (!v) {
+            setRatios(null)
             form.reset()
           }
         }}
@@ -451,6 +491,17 @@ export function UsersMutateDrawer({
                       </FormItem>
                     )}
                   />
+
+                  {canEditAdminPermissions &&
+                    ratios &&
+                    ratios.id === currentRow?.id && (
+                      <GroupModelRatioEditor
+                        user
+                        groups={groups}
+                        value={ratios.value}
+                        onChange={(value) => setRatios({ ...ratios, value })}
+                      />
+                    )}
 
                   <FormField
                     control={form.control}
